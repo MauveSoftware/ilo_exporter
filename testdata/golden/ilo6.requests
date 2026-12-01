@@ -1,3 +1,4 @@
+GET /redfish/v1/Chassis/1
 GET /redfish/v1/Chassis/1/Power
 GET /redfish/v1/Chassis/1/Thermal
 GET /redfish/v1/Managers/1
