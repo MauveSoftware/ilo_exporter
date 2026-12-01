@@ -1,3 +1,9 @@
+# HELP ilo_chassis_battery_enabled Status of the smart storage battery
+# TYPE ilo_chassis_battery_enabled gauge
+ilo_chassis_battery_enabled{host="ilo.test",index="1",model="P02377-B21",serial_number="6WSPU0EB2GS0AZ"} 1
+# HELP ilo_chassis_battery_healthy Health status of the smart storage battery
+# TYPE ilo_chassis_battery_healthy gauge
+ilo_chassis_battery_healthy{host="ilo.test",index="1",model="P02377-B21",serial_number="6WSPU0EB2GS0AZ"} 1
 # HELP ilo_chassis_fan_current_percent Current power in percent
 # TYPE ilo_chassis_fan_current_percent gauge
 ilo_chassis_fan_current_percent{host="ilo.test",name="Fan 1"} 26
@@ -274,6 +280,7 @@ ilo_processor_thread_count{host="ilo.test",model="Intel(R) Xeon(R) Silver 4310 C
 ilo_processor_thread_count{host="ilo.test",model="Intel(R) Xeon(R) Silver 4310 CPU @ 2.10GHz",socket="Proc 2"} 24
 # HELP ilo_scrape_collector_duration_seconds Duration of the collector in seconds
 # TYPE ilo_scrape_collector_duration_seconds gauge
+ilo_scrape_collector_duration_seconds{collector="battery",host="ilo.test"} <duration>
 ilo_scrape_collector_duration_seconds{collector="manager",host="ilo.test"} <duration>
 ilo_scrape_collector_duration_seconds{collector="memory",host="ilo.test"} <duration>
 ilo_scrape_collector_duration_seconds{collector="power",host="ilo.test"} <duration>
@@ -283,6 +290,7 @@ ilo_scrape_collector_duration_seconds{collector="system",host="ilo.test"} <durat
 ilo_scrape_collector_duration_seconds{collector="thermal",host="ilo.test"} <duration>
 # HELP ilo_scrape_collector_success 1 if all resources of the collector could be retrieved, 0 otherwise
 # TYPE ilo_scrape_collector_success gauge
+ilo_scrape_collector_success{collector="battery",host="ilo.test"} 1
 ilo_scrape_collector_success{collector="manager",host="ilo.test"} 1
 ilo_scrape_collector_success{collector="memory",host="ilo.test"} 1
 ilo_scrape_collector_success{collector="power",host="ilo.test"} 1
@@ -292,7 +300,7 @@ ilo_scrape_collector_success{collector="system",host="ilo.test"} 1
 ilo_scrape_collector_success{collector="thermal",host="ilo.test"} 1
 # HELP ilo_scrape_redfish_requests Number of Redfish requests sent during the scrape
 # TYPE ilo_scrape_redfish_requests gauge
-ilo_scrape_redfish_requests{host="ilo.test"} 10
+ilo_scrape_redfish_requests{host="ilo.test"} 11
 # HELP ilo_storage_disk_capacity_byte Capacity of the disk in bytes
 # TYPE ilo_storage_disk_capacity_byte gauge
 ilo_storage_disk_capacity_byte{host="ilo.test",location="Slot=12:Port=2I:Box=1:Bay=1",media_type="SSD",model="MK000480GWSSC",name="480GB 6G SATA SSD",serial_number="S521NA0T605357"} 4.80103981056e+11

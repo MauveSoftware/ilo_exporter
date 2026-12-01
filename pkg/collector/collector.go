@@ -78,6 +78,7 @@ var subCollectors = []subCollector{
 	{name: "manager", group: managerGroup, run: collectManager},
 	{name: "power", group: chassisGroup, run: collectPower},
 	{name: "thermal", group: chassisGroup, run: collectThermal},
+	{name: "battery", group: chassisGroup, run: collectBattery},
 	{name: "processor", group: systemGroup, run: collectProcessors},
 	{name: "storage", group: systemGroup, run: collectStorage},
 	{name: "memory", group: systemGroup, run: collectMemory},
