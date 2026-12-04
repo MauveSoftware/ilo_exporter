@@ -24,6 +24,7 @@ import (
 	"github.com/MauveSoftware/ilo_exporter/pkg/client"
 	"github.com/MauveSoftware/ilo_exporter/pkg/topology"
 	"github.com/prometheus/common/promslog"
+	"go.opentelemetry.io/otel"
 )
 
 // version is set at build time using -ldflags "-X main.version=..."
@@ -142,7 +143,8 @@ func newExporterFromFlags(logger *slog.Logger) (*exporter, error) {
 	e := &exporter{
 		username:      *username,
 		password:      *password,
-		httpClient:    client.NewHTTPClient(tr),
+		httpClient:    client.NewHTTPClient(instrumentTransport(tr, otel.GetTracerProvider())),
+		tracer:        tracer,
 		targets:       targets,
 		logger:        logger,
 		logBodies:     *logRedfishBodies,
@@ -221,7 +223,7 @@ func startServer(ctx context.Context, e *exporter, logger *slog.Logger) error {
 			logger.Debug("Failed to write response", "err", err)
 		}
 	})
-	mux.Handle(*metricsPath, e)
+	mux.Handle(*metricsPath, metricsHandler(e, otel.GetTracerProvider()))
 
 	logger.Info("Listening", "address", *listenAddress, "path", *metricsPath, "tls", *tlsEnabled)
 	srv := &http.Server{

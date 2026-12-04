@@ -6,15 +6,21 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/exporters/stdout/stdouttrace"
@@ -267,4 +273,73 @@ func newResource(ctx context.Context) (*resource.Resource, error) {
 		),
 		resource.WithFromEnv(),
 	)
+}
+
+// metricsHandler wraps the handler of the metrics endpoint in a server span. A trace context sent by the
+// client (e.g. by Prometheus with tracing enabled) is continued.
+func metricsHandler(h http.Handler, tp trace.TracerProvider) http.Handler {
+	return otelhttp.NewHandler(h, "metrics",
+		otelhttp.WithTracerProvider(tp),
+		otelhttp.WithPropagators(propagator),
+	)
+}
+
+// instrumentTransport creates a client span for every request sent to an iLO (including retries and session
+// requests). The trace context is not sent to the iLO.
+func instrumentTransport(rt http.RoundTripper, tp trace.TracerProvider) http.RoundTripper {
+	return otelhttp.NewTransport(rt,
+		otelhttp.WithTracerProvider(tp),
+		otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator()),
+		otelhttp.WithClientTrace(connectionTrace),
+	)
+}
+
+// connectionTrace records the progress of a request as events of its span, which tells the time waiting for a
+// connection (limited by -api.max-concurrent-requests) apart from the time the iLO takes to respond.
+// Headers are not recorded, since they contain credentials (Authorization, X-Auth-Token).
+func connectionTrace(ctx context.Context) *httptrace.ClientTrace {
+	span := trace.SpanFromContext(ctx)
+
+	return &httptrace.ClientTrace{
+		GetConn: func(string) {
+			span.AddEvent("GetConn")
+		},
+		GotConn: func(info httptrace.GotConnInfo) {
+			span.AddEvent("GotConn", trace.WithAttributes(
+				attribute.Bool("reused", info.Reused),
+				attribute.Bool("was_idle", info.WasIdle),
+			))
+		},
+		ConnectDone: func(_, _ string, err error) {
+			span.AddEvent("ConnectDone", errorAttributes(err)...)
+		},
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			span.AddEvent("TLSHandshakeDone", errorAttributes(err)...)
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			span.AddEvent("WroteRequest", errorAttributes(info.Err)...)
+		},
+		GotFirstResponseByte: func() {
+			span.AddEvent("GotFirstResponseByte")
+		},
+	}
+}
+
+// errorAttributes returns the event options describing err (none if err is nil)
+func errorAttributes(err error) []trace.EventOption {
+	if err == nil {
+		return nil
+	}
+
+	return []trace.EventOption{trace.WithAttributes(attribute.String("error", err.Error()))}
+}
+
+// recordError marks the span as failed if err is not nil
+func recordError(span trace.Span, err error) {
+	if err == nil {
+		return
+	}
+
+	span.RecordError(err)
+	span.SetStatus(codes.Error, err.Error())
 }

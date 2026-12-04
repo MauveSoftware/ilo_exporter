@@ -70,6 +70,7 @@ func newTestExporter(t *testing.T, opts ...testOption) *exporter {
 		username:      testUser,
 		password:      testPassword,
 		logger:        promslog.NewNopLogger(),
+		tracer:        tracer,
 		timeoutOffset: 500 * time.Millisecond,
 		topologies:    topology.NewCache(100, time.Hour),
 		states:        lru.New[hostState](100),
