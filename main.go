@@ -24,6 +24,7 @@ import (
 	"github.com/MauveSoftware/ilo_exporter/pkg/client"
 	"github.com/MauveSoftware/ilo_exporter/pkg/topology"
 	"github.com/prometheus/common/promslog"
+	"go.opentelemetry.io/otel"
 )
 
 // version is set at build time using -ldflags "-X main.version=..."
@@ -52,7 +53,9 @@ var (
 	tlsKeyPath               = flag.String("tls.key-file", "", "Path to TLS key file")
 	tracingEnabled           = flag.Bool("tracing.enabled", false, "Enables tracing using OpenTelemetry")
 	tracingProvider          = flag.String("tracing.provider", "", "Sets the tracing provider (stdout or collector)")
-	tracingCollectorEndpoint = flag.String("tracing.collector.grpc-endpoint", "", "Sets the gRPC endpoint of the OpenTelemetry collector")
+	tracingCollectorProtocol = flag.String("tracing.collector.protocol", "", "OTLP protocol used to send spans to the collector: grpc or http/protobuf (empty: OTEL_EXPORTER_OTLP_TRACES_PROTOCOL, OTEL_EXPORTER_OTLP_PROTOCOL or grpc)")
+	tracingCollectorEndpoint = flag.String("tracing.collector.endpoint", "", "OTLP endpoint of the collector: URL (http://, https:// for TLS; http/protobuf: an empty path means /v1/traces) or host:port without TLS (empty: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, OTEL_EXPORTER_OTLP_ENDPOINT or localhost)")
+	tracingGRPCEndpoint      = flag.String("tracing.collector.grpc-endpoint", "", "Deprecated: use -tracing.collector.endpoint. gRPC endpoint (host:port, without TLS) of the OpenTelemetry collector")
 	logRedfishBodies         = flag.Bool("log.redfish-bodies", false, "Log the body of every Redfish response (requires -log.level=debug)")
 	logLevel                 = promslog.NewLevel()
 	logFormat                = promslog.NewFormat()
@@ -140,7 +143,8 @@ func newExporterFromFlags(logger *slog.Logger) (*exporter, error) {
 	e := &exporter{
 		username:      *username,
 		password:      *password,
-		httpClient:    client.NewHTTPClient(tr),
+		httpClient:    client.NewHTTPClient(instrumentTransport(tr, otel.GetTracerProvider())),
+		tracer:        tracer,
 		targets:       targets,
 		logger:        logger,
 		logBodies:     *logRedfishBodies,
@@ -219,7 +223,7 @@ func startServer(ctx context.Context, e *exporter, logger *slog.Logger) error {
 			logger.Debug("Failed to write response", "err", err)
 		}
 	})
-	mux.Handle(*metricsPath, e)
+	mux.Handle(*metricsPath, metricsHandler(e, otel.GetTracerProvider()))
 
 	logger.Info("Listening", "address", *listenAddress, "path", *metricsPath, "tls", *tlsEnabled)
 	srv := &http.Server{

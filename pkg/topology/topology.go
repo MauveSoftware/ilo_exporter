@@ -18,11 +18,17 @@ import (
 	"github.com/MauveSoftware/ilo_exporter/internal/lru"
 	"github.com/MauveSoftware/ilo_exporter/pkg/client"
 	"github.com/MauveSoftware/ilo_exporter/pkg/redfish"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/singleflight"
 )
 
 // discoveryTimeout limits a discovery, which is shared by all scrapes of a host
 const discoveryTimeout = 15 * time.Second
+
+// CacheAttribute is the span attribute telling how the topology of a scrape was obtained:
+// hit (cached), miss (discovered by this scrape), shared (discovered by a concurrent scrape) or disabled (no cache)
+const CacheAttribute = attribute.Key("ilo.topology.cache")
 
 // Topology describes the resources of a host which rarely change
 type Topology struct {
@@ -155,13 +161,21 @@ func NewCache(maxHosts int, ttl time.Duration) *Cache {
 
 // Get returns the cached topology of host or discovers it. Concurrent calls for the same host share
 // a single discovery, which is not canceled when ctx is done, so it can complete for later scrapes.
+// The span of ctx is annotated with CacheAttribute.
 func (c *Cache) Get(ctx context.Context, host string, discover func(context.Context) (*Topology, error)) (*Topology, error) {
+	span := trace.SpanFromContext(ctx)
+
 	key := Key(host)
 	if t, found := c.entries.Get(key); found {
+		span.SetAttributes(CacheAttribute.String("hit"))
 		return t, nil
 	}
 
+	// discovered is only set by the caller running the discovery
+	var discovered atomic.Bool
 	ch := c.group.DoChan(key, func() (any, error) {
+		discovered.Store(true)
+
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discoveryTimeout)
 		defer cancel()
 
@@ -176,6 +190,12 @@ func (c *Cache) Get(ctx context.Context, host string, discover func(context.Cont
 
 	select {
 	case res := <-ch:
+		if discovered.Load() {
+			span.SetAttributes(CacheAttribute.String("miss"))
+		} else {
+			span.SetAttributes(CacheAttribute.String("shared"))
+		}
+
 		if res.Err != nil {
 			return nil, res.Err
 		}

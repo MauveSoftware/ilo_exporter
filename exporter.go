@@ -25,6 +25,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	dto "github.com/prometheus/client_model/go"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -40,6 +41,7 @@ type exporter struct {
 	username   string
 	password   string
 	httpClient *http.Client
+	tracer     trace.Tracer
 	targets    *targetFilter
 	logger     *slog.Logger
 	logBodies  bool
@@ -105,7 +107,8 @@ func (e *exporter) handleMetricsRequest(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var collectorOpts []collector.Option
-	if names := r.URL.Query()["collect[]"]; len(names) > 0 {
+	names := r.URL.Query()["collect[]"]
+	if len(names) > 0 {
 		for _, n := range names {
 			if !slices.Contains(collector.Names(), n) {
 				return &httpError{code: http.StatusBadRequest, err: fmt.Errorf("unknown collector %q (valid: %s)", n, strings.Join(collector.Names(), ", "))}
@@ -117,9 +120,7 @@ func (e *exporter) handleMetricsRequest(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := scrapeContext(r, e.maxTimeout, e.timeoutOffset)
 	defer cancel()
 
-	ctx, span := tracer.Start(ctx, "HandleMetricsRequest", trace.WithAttributes(
-		attribute.String("host", host),
-	))
+	ctx, span := e.tracer.Start(ctx, "HandleMetricsRequest", trace.WithAttributes(scrapeAttributes(ctx, host, names)...))
 	defer span.End()
 
 	opts := []client.ClientOption{
@@ -132,25 +133,17 @@ func (e *exporter) handleMetricsRequest(w http.ResponseWriter, r *http.Request) 
 	if e.logBodies {
 		opts = append(opts, client.WithResponseLogging())
 	}
-	cl := client.NewClient(host, e.username, e.password, tracer, opts...)
+	cl := client.NewClient(host, e.username, e.password, e.tracer, opts...)
 
 	collectorOpts = append(collectorOpts, collector.WithTopology(func(ctx context.Context) (*topology.Topology, error) {
-		discover := func(ctx context.Context) (*topology.Topology, error) {
-			return topology.Discover(ctx, cl)
-		}
-
-		if e.topologies == nil {
-			return discover(ctx)
-		}
-
-		return e.topologies.Get(ctx, host, discover)
+		return e.getTopology(ctx, host, cl)
 	}))
 
 	if e.noExpand {
 		collectorOpts = append(collectorOpts, collector.WithoutExpand())
 	}
 
-	col := collector.New(ctx, cl, tracer, collectorOpts...)
+	col := collector.New(ctx, cl, e.tracer, collectorOpts...)
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(col, buildInfo)
 
@@ -161,8 +154,77 @@ func (e *exporter) handleMetricsRequest(w http.ResponseWriter, r *http.Request) 
 		ErrorHandling: promhttp.ContinueOnError,
 	}).ServeHTTP(w, r)
 
-	e.observe(host, col.Result(), cl.Requests(), g.err)
+	res := col.Result()
+	e.observe(host, res, cl.Requests(), g.err)
+	recordScrapeResult(span, res, cl.Requests(), countErrors(g.err))
+
 	return nil
+}
+
+// scrapeAttributes describes a scrape request: the host, the requested collectors and the time available
+func scrapeAttributes(ctx context.Context, host string, collectors []string) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{attribute.String("ilo.host", host)}
+
+	if len(collectors) > 0 {
+		attrs = append(attrs, attribute.StringSlice("ilo.collectors", collectors))
+	}
+
+	if deadline, ok := ctx.Deadline(); ok {
+		attrs = append(attrs, attribute.Float64("ilo.scrape.timeout_seconds", time.Until(deadline).Seconds()))
+	}
+
+	return attrs
+}
+
+// recordScrapeResult adds the outcome of a scrape to its span. The span fails if the iLO is down or a collector failed.
+func recordScrapeResult(span trace.Span, res collector.Result, requests int64, dropped int) {
+	span.SetAttributes(
+		attribute.Bool("ilo.up", res.Up),
+		attribute.Int64("ilo.redfish.requests", requests),
+		attribute.Int("ilo.metrics.dropped", dropped),
+	)
+
+	if len(res.Failed) > 0 {
+		span.SetAttributes(attribute.StringSlice("ilo.failed_collectors", res.Failed))
+	}
+
+	if res.FirmwareVersion != "" {
+		span.SetAttributes(attribute.String("ilo.firmware_version", res.FirmwareVersion))
+	}
+
+	if res.Err != nil {
+		span.SetStatus(codes.Error, res.Err.Error())
+	}
+}
+
+// getTopology returns the topology of host from the cache or discovers it
+func (e *exporter) getTopology(ctx context.Context, host string, cl client.Client) (*topology.Topology, error) {
+	ctx, span := e.tracer.Start(ctx, "Topology.Get")
+	defer span.End()
+
+	// with cache, the discovery is shared by concurrent scrapes and runs in the context of the first one
+	discover := func(ctx context.Context) (*topology.Topology, error) {
+		ctx, span := e.tracer.Start(ctx, "Topology.Discover")
+		defer span.End()
+
+		t, err := topology.Discover(ctx, cl)
+		recordError(span, err)
+		return t, err
+	}
+
+	var (
+		t   *topology.Topology
+		err error
+	)
+	if e.topologies == nil {
+		span.SetAttributes(topology.CacheAttribute.String("disabled"))
+		t, err = discover(ctx)
+	} else {
+		t, err = e.topologies.Get(ctx, host, discover)
+	}
+
+	recordError(span, err)
+	return t, err
 }
 
 // recordingGatherer records the error of the last Gather call

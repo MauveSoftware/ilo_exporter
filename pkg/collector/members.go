@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/MauveSoftware/ilo_exporter/pkg/client"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // maxPages limits the number of pages of a collection
@@ -101,17 +103,28 @@ func (s *scrape) getExpanded(ctx context.Context, path string, obj any) error {
 
 	switch {
 	case he.NotReady:
+		expandFallback(ctx, path, "not_ready")
+
 		// an expanded resource is only ready if all its subordinate resources are ready at the same time, which
 		// iLO 5 rarely achieves for storage of drives it manages (their data is kept fresh for a few seconds only).
 		// The resource is retrieved without $expand, so the subordinate resources are retrieved (and retried)
 		// individually.
 		return s.cl.Get(ctx, path, obj)
 	case he.StatusCode == http.StatusBadRequest || he.StatusCode == http.StatusNotImplemented:
+		expandFallback(ctx, path, "rejected")
 		s.topology.RejectExpand()
 		return s.cl.Get(ctx, path, obj)
 	default:
 		return err
 	}
+}
+
+// expandFallback records on the span of ctx that the resource at path is retrieved again without $expand
+func expandFallback(ctx context.Context, path, reason string) {
+	trace.SpanFromContext(ctx).AddEvent("expand fallback", trace.WithAttributes(
+		attribute.String("path", path),
+		attribute.String("reason", reason),
+	))
 }
 
 func (s *scrape) expandSupported() bool {

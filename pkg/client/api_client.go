@@ -20,6 +20,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -216,13 +217,22 @@ func (cl *APIClient) get(ctx context.Context, path string) ([]byte, error) {
 	uri := baseURL + "/" + relativePath
 
 	ctx, span := cl.tracer.Start(ctx, "Client.Get", trace.WithAttributes(
-		attribute.String("URI", uri),
+		semconv.URLFull(uri),
 	))
 	defer span.End()
 
 	b, err := cl.do(ctx, uri)
 	if err != nil {
 		cl.logger.Debug("Request failed", "uri", uri, "err", err)
+
+		var he *HTTPError
+		if errors.As(err, &he) {
+			span.SetAttributes(semconv.HTTPResponseStatusCode(he.StatusCode))
+			if he.MessageID != "" {
+				span.SetAttributes(attribute.String("redfish.message_id", he.MessageID))
+			}
+		}
+
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
@@ -233,6 +243,8 @@ func (cl *APIClient) get(ctx context.Context, path string) ([]byte, error) {
 }
 
 func (cl *APIClient) do(ctx context.Context, uri string) ([]byte, error) {
+	span := trace.SpanFromContext(ctx)
+
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			// do not queue requests for scrapes which were canceled or timed out
@@ -245,10 +257,18 @@ func (cl *APIClient) do(ctx context.Context, uri string) ([]byte, error) {
 		if attempt < maxNotReadyRetries && retryAllowed(ctx) && errors.As(err, &he) && he.NotReady {
 			delay := min(he.RetryAfter, maxNotReadyDelay)
 			cl.logger.Debug("Resource not ready", "uri", uri, "retry_after", delay)
+			span.AddEvent("resource not ready", trace.WithAttributes(
+				attribute.Int("attempt", attempt+1),
+				attribute.Float64("retry_after_seconds", delay.Seconds()),
+			))
 
 			if wait(ctx, delay) {
 				continue
 			}
+		}
+
+		if attempt > 0 {
+			span.SetAttributes(attribute.Int("redfish.retries", attempt))
 		}
 
 		return b, err
