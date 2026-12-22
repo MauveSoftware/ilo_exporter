@@ -140,6 +140,53 @@ By default only state changes are logged: a warning when an iLO goes down or a s
 info message when it recovers. `-log.level=debug` logs every Redfish request, `-log.redfish-bodies` additionally
 the response bodies.
 
+## Tracing
+With `-tracing.enabled` the exporter creates [OpenTelemetry](https://opentelemetry.io/) spans for every scrape: the
+scrape request, the topology discovery, each collector, each Redfish resource and each HTTP request sent to the iLO
+(including retries and session logins). A trace context sent with the scrape request (e.g. by Prometheus with tracing
+enabled) is continued. No trace context is sent to the iLO, and spans contain no credentials.
+
+`-tracing.provider=stdout` prints the spans, `-tracing.provider=collector` sends them using OTLP:
+
+| Flag                          | Description                                                                                       |
+|-------------------------------|---------------------------------------------------------------------------------------------------|
+| `-tracing.collector.protocol` | `grpc` (default) or `http/protobuf`                                                               |
+| `-tracing.collector.endpoint` | `http://host:port[/path]`, `https://host:port[/path]` (TLS) or `host:port` (no TLS). With `http/protobuf`, a URL without path sends to `/v1/traces`. |
+
+```sh
+# OTLP/gRPC without TLS
+./ilo_exporter -tracing.enabled -tracing.provider=collector -tracing.collector.endpoint=otel-collector:4317
+
+# OTLP/HTTP with TLS and an authorization header
+OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20dXNlcjpwYXNzd29yZA==" \
+  ./ilo_exporter -tracing.enabled -tracing.provider=collector \
+  -tracing.collector.protocol=http/protobuf -tracing.collector.endpoint=https://otlp.example.com:4318
+```
+
+Further settings are read from the standard OpenTelemetry environment variables:
+
+| Variable                                                                                     | Description                                                    |
+|----------------------------------------------------------------------------------------------|----------------------------------------------------------------|
+| `OTEL_EXPORTER_OTLP_HEADERS`                                                                 | Headers sent with every export, e.g. for authentication        |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE`                                                             | CA certificates to verify the collector with (default: system) |
+| `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_KEY`                     | Client certificate (mTLS)                                      |
+| `OTEL_EXPORTER_OTLP_COMPRESSION`, `OTEL_EXPORTER_OTLP_TIMEOUT`                               | Compression (`gzip`) and timeout of exports                    |
+| `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_ENDPOINT`                                 | Protocol and endpoint if the flags are not set                 |
+| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`                                              | Service name (default `ilo_exporter`) and resource attributes, e.g. `service.instance.id` to tell instances apart |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`                                             | Sampler (default `parentbased_always_on`)                      |
+
+The `OTEL_EXPORTER_OTLP_TRACES_*` variants take precedence. Every scrape is traced by default; with many iLOs
+`OTEL_TRACES_SAMPLER=parentbased_traceidratio OTEL_TRACES_SAMPLER_ARG=0.1` traces 10% of the scrapes.
+
+| Span                                       | Attributes and events                                                                       |
+|--------------------------------------------|---------------------------------------------------------------------------------------------|
+| `GET /metrics`                             | Scrape request (HTTP server span)                                                           |
+| `HandleMetricsRequest`                     | `ilo.host`, `ilo.collectors`, `ilo.scrape.timeout_seconds`, `ilo.up`, `ilo.failed_collectors`, `ilo.redfish.requests`, `ilo.firmware_version`, `ilo.metrics.dropped`. Fails if the scrape is incomplete. |
+| `Topology.Get`, `Topology.Discover`        | `ilo.topology.cache`: `hit`, `miss` (discovered by this scrape), `shared` (discovered by a concurrent scrape) or `disabled` |
+| `Collector.Collect`, `Collector.<name>`    | Event `expand fallback` (resource retrieved again without `$expand`)                        |
+| `Client.Get`                               | `url.full`, `http.response.status_code`, `redfish.message_id`, `redfish.retries`; events `resource not ready`, `session login`, `session expired` |
+| `HTTP GET`, `HTTP POST`, `HTTP DELETE`     | Every request sent to the iLO (HTTP client span); events `GetConn`, `GotConn`, `ConnectDone`, `TLSHandshakeDone`, `WroteRequest` and `GotFirstResponseByte` tell the time waiting for a connection (`-api.max-concurrent-requests`) apart from the response time of the iLO |
+
 ## Metrics
 Besides the hardware metrics (`ilo_power_*`, `ilo_chassis_*`, `ilo_memory_*`, `ilo_processor_*`, `ilo_storage_*`,
 `ilo_system_info`, `ilo_manager_info`), the following metrics describe the scrape:

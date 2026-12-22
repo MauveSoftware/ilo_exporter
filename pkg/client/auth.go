@@ -15,8 +15,11 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -105,6 +108,7 @@ func (a *SessionAuth) Unauthorized(req *http.Request) bool {
 
 	if used != "" && a.token == used {
 		a.logger.Debug("Session expired")
+		trace.SpanFromContext(req.Context()).AddEvent("session expired")
 		a.token = ""
 		a.location = ""
 	}
@@ -114,7 +118,11 @@ func (a *SessionAuth) Unauthorized(req *http.Request) bool {
 
 // login creates a session. Concurrent logins are shared and not canceled with ctx.
 func (a *SessionAuth) login(ctx context.Context) (string, error) {
+	// created is only set by the caller creating the session
+	var created atomic.Bool
 	ch := a.group.DoChan("login", func() (any, error) {
+		created.Store(true)
+
 		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loginTimeout)
 		defer cancel()
 
@@ -137,6 +145,11 @@ func (a *SessionAuth) login(ctx context.Context) (string, error) {
 		if res.Err != nil {
 			return "", res.Err
 		}
+
+		// shared: the session was created by a concurrent request
+		trace.SpanFromContext(ctx).AddEvent("session login", trace.WithAttributes(
+			attribute.Bool("shared", !created.Load()),
+		))
 		return res.Val.(string), nil
 	case <-ctx.Done():
 		return "", fmt.Errorf("login: %w", context.Cause(ctx))

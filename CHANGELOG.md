@@ -76,6 +76,14 @@
   and deleted on shutdown or when the host is evicted from the cache (`-api.cache-max-hosts`). Session
   authentication is required for iLOs with basic authentication disabled.
 - Example alert rule `iLO Up` based on `ilo_up`. The `Power Up` alert no longer fires for unreachable iLOs.
+- Tracing using OTLP over HTTP (`-tracing.collector.protocol=http/protobuf`) and TLS: `-tracing.collector.endpoint`
+  takes a URL (`https://` for TLS) or `host:port`. Headers (e.g. for authentication), certificates, compression and
+  timeout are read from the standard `OTEL_EXPORTER_OTLP_*` environment variables, the service name and resource
+  attributes from `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` and the sampler from `OTEL_TRACES_SAMPLER`.
+- Spans for the scrape request (continuing a trace context sent by the client), the topology discovery and every
+  HTTP request sent to the iLO (including retries and session logins), with events for connection handling, resources
+  not ready, `$expand` fallbacks and session renewals. The scrape span reports the outcome (`ilo.up`,
+  `ilo.failed_collectors`, `ilo.redfish.requests`, `ilo.firmware_version`) and fails if the scrape is incomplete.
 
 ### Changed
 
@@ -99,6 +107,10 @@
   `returned 400 Bad Request (Base.1.4.ResourceMissingAtURI)`), which explains why the iLO rejected the request.
 - Logging uses `log/slog` (Prometheus `promslog` format) instead of logrus.
 - The binary in release archives is named `ilo_exporter` (was `ilo5_exporter`), matching the container image.
+- Tracing: the span attributes `host` and `URI` are named `ilo.host` and `url.full`. The sampler follows the sampling
+  decision of an incoming trace context (`parentbased_always_on`, was `always_on`). Errors of the OpenTelemetry SDK
+  (e.g. failed exports) are logged using the configured log format. `-tracing.collector.grpc-endpoint` is deprecated
+  in favor of `-tracing.collector.endpoint`.
 
 ## 1.1.3
 
