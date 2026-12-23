@@ -185,7 +185,7 @@ The `OTEL_EXPORTER_OTLP_TRACES_*` variants take precedence. Every scrape is trac
 | `Topology.Get`, `Topology.Discover`        | `ilo.topology.cache`: `hit`, `miss` (discovered by this scrape), `shared` (discovered by a concurrent scrape) or `disabled` |
 | `Collector.Collect`, `Collector.<name>`    | Event `expand fallback` (resource retrieved again without `$expand`)                        |
 | `Client.Get`                               | `url.full`, `http.response.status_code`, `redfish.message_id`, `redfish.retries`; events `resource not ready`, `session login`, `session expired` |
-| `HTTP GET`, `HTTP POST`, `HTTP DELETE`     | Every request sent to the iLO (HTTP client span); events `GetConn`, `GotConn`, `ConnectDone`, `TLSHandshakeDone`, `WroteRequest` and `GotFirstResponseByte` tell the time waiting for a connection (`-api.max-concurrent-requests`) apart from the response time of the iLO |
+| `GET`, `POST`, `DELETE`                    | Every request sent to the iLO (HTTP client span named after the method); events `GetConn`, `GotConn`, `ConnectDone`, `TLSHandshakeDone`, `WroteRequest` and `GotFirstResponseByte` tell the time waiting for a connection (`-api.max-concurrent-requests`) apart from the response time of the iLO |
 
 ## Metrics
 Besides the hardware metrics (`ilo_power_*`, `ilo_chassis_*`, `ilo_memory_*`, `ilo_processor_*`, `ilo_storage_*`,
