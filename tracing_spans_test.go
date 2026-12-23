@@ -109,6 +109,31 @@ func (s spans) one(t *testing.T, name string) sdktrace.ReadOnlySpan {
 	return res[0]
 }
 
+// httpRequests returns the HTTP client spans of the requests with the given method, regardless of the span name
+// chosen by the instrumentation
+func (s spans) httpRequests(method string) spans {
+	var res spans
+	for _, sp := range s {
+		if v, _ := attr(sp, "http.request.method"); sp.SpanKind() == trace.SpanKindClient && v.AsString() == method {
+			res = append(res, sp)
+		}
+	}
+
+	return res
+}
+
+// oneHTTPRequest returns the only HTTP client span of a request with the given method
+func (s spans) oneHTTPRequest(t *testing.T, method string) sdktrace.ReadOnlySpan {
+	t.Helper()
+
+	res := s.httpRequests(method)
+	if len(res) != 1 {
+		t.Fatalf("expected one HTTP %s request, got %d (spans: %s)", method, len(res), s.names())
+	}
+
+	return res[0]
+}
+
 // childrenOf returns the spans whose parent is p
 func (s spans) childrenOf(p sdktrace.ReadOnlySpan) spans {
 	var res spans
@@ -233,15 +258,12 @@ func TestTraceScrape(t *testing.T) {
 	}
 
 	// every request sent to the iLO has a client span below a Client.Get span
-	requests := got.named("HTTP GET")
+	requests := got.httpRequests(http.MethodGet)
 	if len(requests) != len(srv.Requests()) {
 		t.Errorf("got %d HTTP spans, want one per request (%d)", len(requests), len(srv.Requests()))
 	}
 	gets := got.named("Client.Get")
 	for _, r := range requests {
-		if r.SpanKind() != trace.SpanKindClient {
-			t.Errorf("expected client span, got %s", r.SpanKind())
-		}
 		if !gets.contains(r.Parent()) {
 			t.Errorf("expected HTTP span %v to be a child of a Client.Get span", r.Attributes())
 		}
@@ -317,7 +339,7 @@ func TestTraceFailedScrape(t *testing.T) {
 		t.Errorf("expected system in ilo.failed_collectors, got %v", v.AsStringSlice())
 	}
 
-	req := got.one(t, "HTTP GET")
+	req := got.oneHTTPRequest(t, http.MethodGet)
 	if req.Status().Code != codes.Error {
 		t.Errorf("expected failed HTTP span, got %v", req.Status())
 	}
@@ -347,7 +369,7 @@ func TestTraceResourceNotReady(t *testing.T) {
 	if get.Status().Code == codes.Error {
 		t.Errorf("expected the retried request to succeed, got %v", get.Status())
 	}
-	if n := len(got.childrenOf(get).named("HTTP GET")); n != 2 {
+	if n := len(got.childrenOf(get).httpRequests(http.MethodGet)); n != 2 {
 		t.Errorf("expected 2 HTTP spans for the retried request, got %d", n)
 	}
 }
@@ -383,7 +405,7 @@ func TestTraceSessionLogin(t *testing.T) {
 
 	got := te.scrape(t, metricsRequest(srv.Host()))
 
-	if !got.named("Client.Get").contains(got.one(t, "HTTP POST").Parent()) {
+	if !got.named("Client.Get").contains(got.oneHTTPRequest(t, http.MethodPost).Parent()) {
 		t.Error("expected the login to be a child of a Client.Get span")
 	}
 	if len(got.named("Client.Get").withEvent("session login")) == 0 {
@@ -395,7 +417,7 @@ func TestTraceSessionLogin(t *testing.T) {
 	if len(got.named("Client.Get").withEvent("session expired")) == 0 {
 		t.Error("expected session expired event")
 	}
-	if n := len(got.named("HTTP POST")); n != 1 {
+	if n := len(got.httpRequests(http.MethodPost)); n != 1 {
 		t.Errorf("expected one login after expiry, got %d", n)
 	}
 }
